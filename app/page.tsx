@@ -154,12 +154,15 @@ export default function InvoiceGuardPage() {
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-4 text-xs text-slate-600">
+          <div className="flex items-center gap-3 text-xs text-slate-600">
+            <span className="hidden rounded-full border border-slate-200 bg-slate-50 px-3 py-1 font-mono text-[11px] text-slate-600 sm:inline-block">
+              Cap: $0.15/audit · $0.05/call
+            </span>
             <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1 font-medium">
               <span className="h-2 w-2 rounded-full bg-emerald-500" />
               Live x402 Network
             </span>
-            <span className="hidden font-mono text-slate-500 sm:inline">
+            <span className="hidden font-mono text-slate-500 md:inline">
               Missions 4 &amp; 15
             </span>
           </div>
@@ -451,7 +454,8 @@ export default function InvoiceGuardPage() {
                     ${bundle.totalSpendUsd.toFixed(6)}
                   </p>
                   <p className="text-[11px] text-slate-500">
-                    {bundle.totalRequests} live Base Sepolia calls
+                    {bundle.totalRequests} live Base Sepolia calls · Cap $
+                    {bundle.spendLimits.maxAuditSpendUsd.toFixed(2)}
                   </p>
                 </div>
               </div>

@@ -1,14 +1,27 @@
 import { NextRequest, NextResponse } from "next/server";
 import { parseInvoicePdf } from "@/lib/invoice-parser";
 import { evaluateInvoicePolicy, type InvoiceAuditInput } from "@/lib/policy-engine";
-import { TelegraphX402Client, type IntentQuery } from "@/lib/telegraph-x402";
+import {
+  DEFAULT_MAX_AUDIT_SPEND_USD,
+  DEFAULT_MAX_COST_PER_CALL_USD,
+  TelegraphX402Client,
+  type IntentQuery,
+} from "@/lib/telegraph-x402";
 
 export const maxDuration = 60;
+
+function parsePositiveLimit(raw: unknown, fallback: number, hardCeiling: number): number {
+  const n = typeof raw === "number" ? raw : Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.min(n, hardCeiling);
+}
 
 export async function POST(req: NextRequest) {
   try {
     const contentType = req.headers.get("content-type") ?? "";
     let auditInput: InvoiceAuditInput;
+    let maxCostPerCallUsd = DEFAULT_MAX_COST_PER_CALL_USD;
+    let maxAuditSpendUsd = DEFAULT_MAX_AUDIT_SPEND_USD;
 
     if (contentType.includes("multipart/form-data")) {
       const formData = await req.formData();
@@ -29,6 +42,16 @@ export async function POST(req: NextRequest) {
       const invoiceId =
         String(formData.get("invoiceId") ?? "").trim() || parsed?.invoiceId || null;
       const amount = String(formData.get("amount") ?? "").trim() || parsed?.amount || null;
+      maxCostPerCallUsd = parsePositiveLimit(
+        formData.get("maxCostPerCallUsd"),
+        DEFAULT_MAX_COST_PER_CALL_USD,
+        DEFAULT_MAX_COST_PER_CALL_USD
+      );
+      maxAuditSpendUsd = parsePositiveLimit(
+        formData.get("maxAuditSpendUsd"),
+        DEFAULT_MAX_AUDIT_SPEND_USD,
+        DEFAULT_MAX_AUDIT_SPEND_USD
+      );
 
       if (!vendorName || !vendorUrl) {
         return NextResponse.json(
@@ -49,11 +72,25 @@ export async function POST(req: NextRequest) {
         source: parsed ? "pdf_upload" : "manual_form",
       };
     } else {
-      const body = (await req.json()) as Partial<InvoiceAuditInput> & { document?: string };
+      const body = (await req.json()) as Partial<InvoiceAuditInput> & {
+        document?: string;
+        maxCostPerCallUsd?: number;
+        maxAuditSpendUsd?: number;
+      };
       const vendorName = (body.vendorName ?? "").trim();
       const jurisdiction = (body.jurisdiction ?? "US").trim() || "US";
       const vendorUrl = (body.vendorUrl ?? "").trim();
       const documentReference = (body.documentReference ?? body.document ?? "").trim();
+      maxCostPerCallUsd = parsePositiveLimit(
+        body.maxCostPerCallUsd,
+        DEFAULT_MAX_COST_PER_CALL_USD,
+        DEFAULT_MAX_COST_PER_CALL_USD
+      );
+      maxAuditSpendUsd = parsePositiveLimit(
+        body.maxAuditSpendUsd,
+        DEFAULT_MAX_AUDIT_SPEND_USD,
+        DEFAULT_MAX_AUDIT_SPEND_USD
+      );
 
       if (!vendorName || !vendorUrl) {
         return NextResponse.json(
@@ -75,7 +112,10 @@ export async function POST(req: NextRequest) {
       };
     }
 
-    const client = new TelegraphX402Client();
+    const client = new TelegraphX402Client({
+      maxCostPerCallUsd,
+      maxAuditSpendUsd,
+    });
     const queries: IntentQuery[] = [
       {
         intent: "DOCUMENT_AUTHENTICITY_GENERAL",
@@ -104,6 +144,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(bundle, { status: 200 });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Unknown verification error";
-    return NextResponse.json({ error: message }, { status: 500 });
+    const status = message.includes("x402 spend guard") ? 422 : 500;
+    return NextResponse.json({ error: message }, { status });
   }
 }

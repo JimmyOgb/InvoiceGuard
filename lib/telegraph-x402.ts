@@ -62,6 +62,10 @@ export interface ParallelAuditResult {
   conflicts: string[];
   totalSpendUsd: number;
   totalRequests: number;
+  spendLimits: {
+    maxCostPerCallUsd: number;
+    maxAuditSpendUsd: number;
+  };
 }
 
 export interface TelegraphBuyerOptions {
@@ -69,10 +73,14 @@ export interface TelegraphBuyerOptions {
   privateKey?: string;
   timeoutMs?: number;
   confidenceThreshold?: number;
+  maxCostPerCallUsd?: number;
+  maxAuditSpendUsd?: number;
 }
 
 const DEFAULT_TIMEOUT_MS = 45_000;
 const DEFAULT_CONFIDENCE_THRESHOLD = 0.75;
+export const DEFAULT_MAX_COST_PER_CALL_USD = 0.05;
+export const DEFAULT_MAX_AUDIT_SPEND_USD = 0.15;
 
 function normalizePrivateKey(raw?: string): `0x${string}` {
   const key = (raw ?? process.env.EVM_PRIVATE_KEY ?? "").trim();
@@ -237,10 +245,13 @@ function extractMinerMetadata(payload: Record<string, unknown>): {
 export class TelegraphX402Client {
   readonly baseUrl: string;
   readonly payerAddress: string;
+  readonly maxCostPerCallUsd: number;
+  readonly maxAuditSpendUsd: number;
   private readonly timeoutMs: number;
   private readonly confidenceThreshold: number;
   private readonly x402Fetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
   private lastRequiredAmount: string | null = null;
+  private reservedSpendUsd = 0;
 
   constructor(options: TelegraphBuyerOptions = {}) {
     this.baseUrl = (
@@ -250,6 +261,8 @@ export class TelegraphX402Client {
     ).replace(/\/+$/, "");
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.confidenceThreshold = options.confidenceThreshold ?? DEFAULT_CONFIDENCE_THRESHOLD;
+    this.maxCostPerCallUsd = options.maxCostPerCallUsd ?? DEFAULT_MAX_COST_PER_CALL_USD;
+    this.maxAuditSpendUsd = options.maxAuditSpendUsd ?? DEFAULT_MAX_AUDIT_SPEND_USD;
 
     const privateKey = normalizePrivateKey(options.privateKey);
     const account = privateKeyToAccount(privateKey);
@@ -266,7 +279,21 @@ export class TelegraphX402Client {
       if (res.status === 402) {
         const reqHeader = res.headers.get("payment-required");
         const amt = parsePaymentRequiredAmount(reqHeader);
-        if (amt) this.lastRequiredAmount = amt;
+        if (amt) {
+          const quoteUsd = Number(amt) / 1_000_000;
+          if (quoteUsd > this.maxCostPerCallUsd) {
+            throw new Error(
+              `x402 spend guard: call quote $${quoteUsd.toFixed(6)} exceeds maxCostPerCallUsd ($${this.maxCostPerCallUsd.toFixed(2)})`
+            );
+          }
+          if (this.reservedSpendUsd + quoteUsd > this.maxAuditSpendUsd + 1e-9) {
+            throw new Error(
+              `x402 spend guard: projected audit spend $${(this.reservedSpendUsd + quoteUsd).toFixed(6)} exceeds maxAuditSpendUsd ($${this.maxAuditSpendUsd.toFixed(2)})`
+            );
+          }
+          this.reservedSpendUsd += quoteUsd;
+          this.lastRequiredAmount = amt;
+        }
       }
       return res;
     };
@@ -390,6 +417,7 @@ export class TelegraphX402Client {
   }
 
   async buyIntentsParallel(queries: IntentQuery[]): Promise<ParallelAuditResult> {
+    this.reservedSpendUsd = 0;
     const results = await Promise.all(queries.map((q) => this.buyIntent(q)));
     const { borderline, conflicts } = this.detectBorderlineOrConflicts(results);
 
@@ -441,6 +469,10 @@ export class TelegraphX402Client {
       conflicts,
       totalSpendUsd,
       totalRequests: all.length,
+      spendLimits: {
+        maxCostPerCallUsd: this.maxCostPerCallUsd,
+        maxAuditSpendUsd: this.maxAuditSpendUsd,
+      },
     };
   }
 }

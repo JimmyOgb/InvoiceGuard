@@ -54,6 +54,10 @@ export interface VerificationBundle {
   }>;
   totalSpendUsd: number;
   totalRequests: number;
+  spendLimits: {
+    maxCostPerCallUsd: number;
+    maxAuditSpendUsd: number;
+  };
 }
 
 function getEffectiveResult(
@@ -353,5 +357,6 @@ export function evaluateInvoicePolicy(
     receipts,
     totalSpendUsd: audit.totalSpendUsd,
     totalRequests: audit.totalRequests,
+    spendLimits: audit.spendLimits,
   };
 }

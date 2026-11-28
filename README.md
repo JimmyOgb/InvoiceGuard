@@ -150,3 +150,56 @@ To bind your deployed Vercel webhook to Telegram:
 ```bash
 curl "https://api.telegram.org/bot<TELEGRAM_BOT_TOKEN>/setWebhook?url=https://<YOUR_VERCEL_DOMAIN>/api/telegram"
 ```
+
+---
+
+## Failure-Case Tests ("Break It")
+
+Reviewers can test three deterministic failure & guardrail paths against the live production endpoint:
+
+### 1. Input Validation Error (`HTTP 400`)
+Missing required `vendorName` or `vendorUrl`:
+```bash
+curl -i -X POST https://invoiceguard-amber.vercel.app/api/verify \
+  -H "Content-Type: application/json" \
+  -d '{"vendorName":"","vendorUrl":""}'
+```
+Expected: `HTTP/1.1 400 Bad Request` with `{"error":"vendorName and vendorUrl are required."}`.
+
+### 2. High-Risk / Unverified Document Verdict (`REJECT_HIGH_RISK`)
+Submitting an unverifiable document URL or flagged counterparty triggers the deterministic policy gate:
+```bash
+curl -s -X POST https://invoiceguard-amber.vercel.app/api/verify \
+  -H "Content-Type: application/json" \
+  -d '{"vendorName":"Stripe Inc","jurisdiction":"US","vendorUrl":"https://stripe.com","document":"https://www.rfc-editor.org/rfc/rfc9110.txt"}'
+```
+Expected: `verdict: "REJECT_HIGH_RISK"` (because `DOCUMENT_AUTHENTICITY_GENERAL` returns `authentic: false, verdict: "Inconclusive"` when given only a raw URL without a signed invoice artifact), with `rules`, `totalSpendUsd`, and decoded Base Sepolia `PAYMENT-RESPONSE` receipts.
+
+### 3. Hard x402 Spending-Cap Refusal (`HTTP 422`)
+`lib/telegraph-x402.ts` enforces hard spending caps (`maxCostPerCallUsd = $0.05`, `maxAuditSpendUsd = $0.15`) **before** signing any EIP-3009 payment authorization. Setting `maxAuditSpendUsd` below the 4-call cost (`0.01`) aborts safely before signing:
+```bash
+curl -i -X POST https://invoiceguard-amber.vercel.app/api/verify \
+  -H "Content-Type: application/json" \
+  -d '{"vendorName":"Stripe Inc","jurisdiction":"US","vendorUrl":"https://stripe.com","maxAuditSpendUsd":0.01}'
+```
+Expected: `HTTP/1.1 422 Unprocessable Entity` with `x402 spend guard: projected audit spend ... exceeds maxAuditSpendUsd ($0.01)`.
+
+---
+
+## Commercial Summary (Section 08)
+
+1. **Who is it for?** Freelancers, agencies, SMB finance teams, and autonomous treasury agents paying new or infrequent B2B vendors ($500–$5,000+ wires) who face recurring invoice-fraud and vendor-spoofing risk.
+2. **What does it improve?** Replaces slow manual checks across separate registries/blocklists and hallucination-prone single-LLM prompts with parallel, ranked Telegraph intelligence and deterministic policy rules.
+3. **What does it do today?** Accepts a PDF invoice or vendor metadata via the Web Audit Console or `@Jimmyogb_bot` on Telegram, executes 4 live Telegraph x402 Intents on Base Sepolia (`eip155:84532`) with automatic second-opinion escalation and hard USD spend caps, and outputs an exportable `APPROVE_PAYMENT` / `HOLD_FOR_REVIEW` / `REJECT_HIGH_RISK` certificate with `PAYMENT-RESPONSE` receipts.
+4. **Why would someone adopt it?** $0.04–$0.07 USDC per audit (capped at $0.15) is negligible compared to a single fraudulent wire, and the zero-friction Telegram bot fits directly into existing approval chats.
+5. **How can someone try it?** Open [https://invoiceguard-amber.vercel.app](https://invoiceguard-amber.vercel.app), message `@Jimmyogb_bot` on Telegram (`/check Stripe Inc | US | https://stripe.com` or upload a PDF), or run `npm run verify:live` locally.
+
+---
+
+## Known Limitations & Testnet Disclosure
+
+- **Testnet Network:** All live payments and receipts currently settle in **Base Sepolia testnet USDC** (`eip155:84532`) against Telegraph's Season II testnet node (`http://13.237.89.59:7044`). Testnet usage is not mainnet production volume.
+- **Single-Ranked Miner Availability on Testnet:** `lib/telegraph-x402.ts` sends `exclude_miners`, `exclude_miner_ids`, and `rank: 2` on second-opinion escalations and records `servedRank`. When only one ranked Miner is active on testnet for a given Intent, Telegraph routes to that Miner again (`servedRank: 1`).
+- **Spending Caps:** Hard defaults (`$0.05/call`, `$0.15/audit`) protect the server wallet from runaway quotes; audits requiring >15 calls will abort with `HTTP 422`.
+- **PDF Parsing in Serverless:** `lib/invoice-parser.ts` uses `pdf-parse` with a pure-JS uncompressed stream fallback when serverless `pdfjs` workers are unavailable; scanned image-only PDFs without embedded text require manual field entry.
+- **License:** [MIT](LICENSE)

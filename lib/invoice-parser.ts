@@ -1,5 +1,4 @@
 import crypto from "node:crypto";
-import { PDFParse } from "pdf-parse";
 
 export interface ParsedInvoiceFields {
   vendorName: string;
@@ -20,6 +19,20 @@ export async function parseInvoicePdf(
   fileName = "invoice.pdf"
 ): Promise<ParsedInvoiceFields> {
   const sha256 = crypto.createHash("sha256").update(buffer).digest("hex");
+
+  // Polyfill browser geometry globals required by pdfjs-dist in serverless Node
+  const g = globalThis as Record<string, unknown>;
+  if (typeof g.DOMMatrix === "undefined") {
+    g.DOMMatrix = class DOMMatrix {};
+  }
+  if (typeof g.ImageData === "undefined") {
+    g.ImageData = class ImageData {};
+  }
+  if (typeof g.Path2D === "undefined") {
+    g.Path2D = class Path2D {};
+  }
+
+  const { PDFParse } = await import("pdf-parse");
   const parser = new PDFParse({ data: buffer });
 
   let rawText = "";

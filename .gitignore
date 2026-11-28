@@ -34,9 +34,16 @@ yarn-error.log*
 .env*
 !.env.example
 
+# demo artifacts
+demo/remotion/node_modules
+demo/raw_video
+
 # vercel
 .vercel
 
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+.vercel
+.env*

@@ -20,27 +20,39 @@ export async function parseInvoicePdf(
 ): Promise<ParsedInvoiceFields> {
   const sha256 = crypto.createHash("sha256").update(buffer).digest("hex");
 
-  // Polyfill browser geometry globals required by pdfjs-dist in serverless Node
-  const g = globalThis as Record<string, unknown>;
-  if (typeof g.DOMMatrix === "undefined") {
-    g.DOMMatrix = class DOMMatrix {};
-  }
-  if (typeof g.ImageData === "undefined") {
-    g.ImageData = class ImageData {};
-  }
-  if (typeof g.Path2D === "undefined") {
-    g.Path2D = class Path2D {};
-  }
-
-  const { PDFParse } = await import("pdf-parse");
-  const parser = new PDFParse({ data: buffer });
-
   let rawText = "";
   try {
-    const textResult = await parser.getText();
-    rawText = textResult.text ?? "";
-  } finally {
-    await parser.destroy().catch(() => undefined);
+    // Polyfill browser geometry globals required by pdfjs-dist in serverless Node
+    const g = globalThis as Record<string, unknown>;
+    if (typeof g.DOMMatrix === "undefined") {
+      g.DOMMatrix = class DOMMatrix {};
+    }
+    if (typeof g.ImageData === "undefined") {
+      g.ImageData = class ImageData {};
+    }
+    if (typeof g.Path2D === "undefined") {
+      g.Path2D = class Path2D {};
+    }
+
+    const { PDFParse } = await import("pdf-parse");
+    const parser = new PDFParse({ data: buffer });
+    try {
+      const textResult = await parser.getText();
+      rawText = textResult.text ?? "";
+    } finally {
+      await parser.destroy().catch(() => undefined);
+    }
+  } catch {
+    // Fallback for serverless environments where pdfjs worker/canvas is unavailable:
+    // extract literal PDF text strings from uncompressed content streams.
+    const latin = buffer.toString("latin1");
+    const chunks: string[] = [];
+    const re = /\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(latin)) !== null) {
+      chunks.push(m[1].replace(/\\([()\\])/g, "$1"));
+    }
+    rawText = chunks.join("\n");
   }
 
   const normalized = rawText.replace(/\r/g, "");

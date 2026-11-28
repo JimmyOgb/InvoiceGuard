@@ -1,0 +1,109 @@
+import { NextRequest, NextResponse } from "next/server";
+import { parseInvoicePdf } from "@/lib/invoice-parser";
+import { evaluateInvoicePolicy, type InvoiceAuditInput } from "@/lib/policy-engine";
+import { TelegraphX402Client, type IntentQuery } from "@/lib/telegraph-x402";
+
+export const maxDuration = 60;
+
+export async function POST(req: NextRequest) {
+  try {
+    const contentType = req.headers.get("content-type") ?? "";
+    let auditInput: InvoiceAuditInput;
+
+    if (contentType.includes("multipart/form-data")) {
+      const formData = await req.formData();
+      const file = formData.get("file");
+
+      let parsed: Awaited<ReturnType<typeof parseInvoicePdf>> | null = null;
+      if (file instanceof File && file.size > 0) {
+        const arrayBuf = await file.arrayBuffer();
+        parsed = await parseInvoicePdf(Buffer.from(arrayBuf), file.name);
+      }
+
+      const vendorName = String(formData.get("vendorName") ?? "").trim() || parsed?.vendorName || "";
+      const jurisdiction =
+        String(formData.get("jurisdiction") ?? "").trim() || parsed?.jurisdiction || "US";
+      const vendorUrl = String(formData.get("vendorUrl") ?? "").trim() || parsed?.vendorUrl || "";
+      const documentReference =
+        String(formData.get("document") ?? "").trim() || parsed?.documentReference || "";
+      const invoiceId =
+        String(formData.get("invoiceId") ?? "").trim() || parsed?.invoiceId || null;
+      const amount = String(formData.get("amount") ?? "").trim() || parsed?.amount || null;
+
+      if (!vendorName || !vendorUrl) {
+        return NextResponse.json(
+          { error: "Provide an invoice PDF or vendorName and vendorUrl." },
+          { status: 400 }
+        );
+      }
+
+      auditInput = {
+        vendorName,
+        jurisdiction,
+        vendorUrl,
+        documentReference:
+          documentReference || `Invoice ${invoiceId ?? "N/A"} for ${vendorName}`,
+        invoiceId,
+        amount,
+        sha256: parsed?.sha256 ?? null,
+        source: parsed ? "pdf_upload" : "manual_form",
+      };
+    } else {
+      const body = (await req.json()) as Partial<InvoiceAuditInput> & { document?: string };
+      const vendorName = (body.vendorName ?? "").trim();
+      const jurisdiction = (body.jurisdiction ?? "US").trim() || "US";
+      const vendorUrl = (body.vendorUrl ?? "").trim();
+      const documentReference = (body.documentReference ?? body.document ?? "").trim();
+
+      if (!vendorName || !vendorUrl) {
+        return NextResponse.json(
+          { error: "vendorName and vendorUrl are required." },
+          { status: 400 }
+        );
+      }
+
+      auditInput = {
+        vendorName,
+        jurisdiction,
+        vendorUrl,
+        documentReference:
+          documentReference || `Invoice ${body.invoiceId ?? "N/A"} for ${vendorName}`,
+        invoiceId: body.invoiceId ?? null,
+        amount: body.amount ?? null,
+        sha256: null,
+        source: "manual_form",
+      };
+    }
+
+    const client = new TelegraphX402Client();
+    const queries: IntentQuery[] = [
+      {
+        intent: "DOCUMENT_AUTHENTICITY_GENERAL",
+        params: { document: auditInput.documentReference },
+      },
+      {
+        intent: "SANCTIONS_SCREENING_MATCH_GENERAL",
+        params: { name: auditInput.vendorName },
+      },
+      {
+        intent: "CORPORATE_REGISTRY_LOOKUP_GENERAL",
+        params: {
+          company: auditInput.vendorName,
+          jurisdiction: auditInput.jurisdiction,
+        },
+      },
+      {
+        intent: "URL_SAFE_GENERAL",
+        params: { url: auditInput.vendorUrl },
+      },
+    ];
+
+    const audit = await client.buyIntentsParallel(queries);
+    const bundle = evaluateInvoicePolicy(audit, auditInput);
+
+    return NextResponse.json(bundle, { status: 200 });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Unknown verification error";
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
+}

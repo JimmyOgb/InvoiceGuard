@@ -72,3 +72,37 @@ On `200 OK`, Telegraph attaches a base64-encoded `PAYMENT-RESPONSE` header. `dec
 - **Cross-signal conflicts** (e.g., document marked authentic while corporate registry reports entity inactive or sanctions reports a match)
 
 When triggered, it automatically dispatches a follow-up paid x402 request with `exclude_miners`, `exclude_miner_ids`, and `rank: 2`, recording both the primary and second-opinion `served_rank`, `minerId`, and `PAYMENT-RESPONSE` receipts.
+
+## 6. Hard Spending Limits (`maxCostPerCallUsd` & `maxAuditSpendUsd`)
+
+[`lib/telegraph-x402.ts`](lib/telegraph-x402.ts) enforces hard USDC spend caps inside `spyFetch` *before* `@x402/fetch` signs any EIP-3009 authorization:
+- **`DEFAULT_MAX_COST_PER_CALL_USD` (`0.05`)**: Aborts if a `402` `Payment-Required` quote exceeds `$0.05` per call.
+- **`DEFAULT_MAX_AUDIT_SPEND_USD` (`0.15`)**: Tracks `reservedSpendUsd` across parallel calls and escalations, aborting if projected audit spend exceeds `$0.15`.
+
+In [`app/api/verify/route.ts`](app/api/verify/route.ts), `POST /api/verify` clamps any caller-supplied `maxCostPerCallUsd` or `maxAuditSpendUsd` overrides against those hard ceilings via `parsePositiveLimit()` and returns HTTP `422` if an `x402 spend guard` error is thrown.
+
+```ts
+import { TelegraphX402Client } from "@/lib/telegraph-x402";
+
+const client = new TelegraphX402Client({
+  maxCostPerCallUsd: 0.02,
+  maxAuditSpendUsd: 0.10,
+});
+
+const audit = await client.buyIntentsParallel(queries);
+console.log("Enforced caps:", audit.spendLimits);
+```
+
+## 7. Try It Live & Run in One Command
+
+- **Web Audit Console:** [https://invoiceguard-amber.vercel.app/](https://invoiceguard-amber.vercel.app/)
+- **24/7 Telegram Bot:** `@Jimmyogb_bot` — send `/check Stripe | US | https://stripe.com` or forward a PDF invoice (powered by [`lib/telegram-bot-core.ts`](lib/telegram-bot-core.ts) and [`app/api/telegram/route.ts`](app/api/telegram/route.ts)).
+- **Local live verification:**
+
+```bash
+npm run verify:live
+```
+
+---
+
+> **Disclosure:** This tutorial is part of my entry to Telegraph Hackathon Season II, which has cash prizes.
